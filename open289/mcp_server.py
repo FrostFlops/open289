@@ -94,7 +94,9 @@ Values are in SI base units (V, A, ohm, F, Hz, s), `display` is the text the met
 The adapter accepts ONE connection: tools run one at a time, and while a background log runs every other meter tool
 returns BUSY until `log_stop` (BUSY also when another program, such as Fluke Connect or another open289, holds the
 adapter). METER_BUSY means the meter shows a page that blocks queries (a MIN MAX / Peak / recording result page or a
-saved-item viewer): close it on the meter (or with `press`, usually F4) and retry. NOT_FOUND = the adapter is not advertising (press its button until the LED flashes green); DETACHED = no
+saved-item viewer): close it on the meter (or with `press`, usually F4) and retry. But when `read` shows RECORD in
+modes the meter itself is recording: `status` then has saved=null and recording=true and `memory` is refused; do NOT
+press F4, it stops the recording and a second F4 discards it. NOT_FOUND = the adapter is not advertising (press its button until the LED flashes green); DETACHED = no
 powered meter on the adapter. Safety: `press` changes the meter's state (HOLD, MIN MAX, range ...); ONOFF needs
 allow_off=true and switches the meter off for good (it cannot be switched on remotely, and the adapter sleeps too).
 Menus and the "Leads connected incorrectly" warning do not show in any reading: when `press` reports a soft key that
@@ -224,7 +226,9 @@ TOOLS = [
          'out': {'type': 'string', 'description': 'output file (default data/log_<time>.csv in the open289 folder)'},
          'format': FORMAT,
          'reconnect_for': {'type': 'string', 'description': "keep retrying this long after the link is lost "
-                                                            "(default '5m'; '0' = end the log)"}})},
+                                                            "(default '5m'; '0' = end the log)"},
+         'wait_for': {'type': 'string', 'description': "keep trying this long to connect the first time, e.g. "
+                                                       "'10m' or 'forever' (default '0' = one attempt)"}})},
     {'name': 'log_status', 'title': 'Background log status',
      'description': 'State of a background log (running / done / failed), the records written so far, the last '
                     'status line, the file, and once it has ended its summary (min/max/mean per unit, link gaps).',
@@ -1070,7 +1074,7 @@ class Server:
         if res.failed:
             return self._fail(res)
         f = res.final
-        return {k: f[k] for k in ('ok', 'cmd', 'adapter', 'meter', 'saved') if k in f}
+        return {k: f[k] for k in ('ok', 'cmd', 'adapter', 'meter', 'saved', 'recording', 'saved_error') if k in f}
 
     def tool_read(self, a, mid):
         res = self._run(['read'], a.get('max_wall', DEFAULT_WALL_S), mid)
@@ -1215,7 +1219,7 @@ class Server:
                             "use e.g. '30s' or '10m'; 'forever' logs until log_stop")
         args = ['log'] + _flag('--duration', duration) + _flag('--every', a.get('every') or '0') + \
             _flag('--snapshot-every', a.get('snapshot_every') or '0') + _opt(a, 'out') + _opt(a, 'format') + \
-            _opt(a, 'reconnect_for') + ['--status-every', STATUS_EVERY]
+            _opt(a, 'reconnect_for') + _opt(a, 'wait_for') + ['--status-every', STATUS_EVERY]
         self._take_device(DEFAULT_WALL_S, mid, 'log_start')
         try:                                     # check and register together
             self._not_logging()
@@ -1287,6 +1291,7 @@ class Server:
         status = [l for l in lines if l.get('event') == 'status']
         if status:
             out['last_status'] = {k: status[-1].get(k) for k in ('elapsed_s', 'records', 'last')}
+            out['last_status'].update({k: status[-1][k] for k in ('state', 'attempts', 'last_error') if k in status[-1]})
         events = [{k: v for k, v in l.items() if k not in ('ok', 'cmd')} for l in lines
                   if l.get('event') in ('link_lost', 'reconnected')]
         if events:

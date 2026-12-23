@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "open289"
 dynamic = ["version"]
+authors = [{ name = "Peijie Liu" }]
 description = "Open CLI, Python library and MCP server for the Fluke 287/289 multimeter over a Fluke IR3000 FC Bluetooth LE adapter, made for AI agents"
 readme = "README.md"
 license = "GPL-3.0-only"
@@ -25,6 +26,7 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/FrostFlops/open289"
 Issues = "https://github.com/FrostFlops/open289/issues"
+Firsthand = "https://peijie.dev/2026/11/08/project-firsthand/"
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-timeout"]

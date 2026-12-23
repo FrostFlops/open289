@@ -182,6 +182,7 @@ open289 log --every 1s --duration 8h --out night.csv                    # one re
 | `--snapshot-every` | `0`（关闭） | 同时按此间隔记录完整显示（模式、MIN / MAX / AVG），例如 `10s` |
 | `--status-every` | `10s` | 在 stdout 上输出状态行；`0` = 关闭 |
 | `--reconnect-for` | `5m` | 链路丢失后持续重试的时长；`0` = 第一次丢失就结束记录 |
+| `--wait-for` | `0` | 首次连接时持续尝试的时长（`10m`、`forever`）；`0` = 只试一次 |
 
 **CSV** 列：`pc_time`（Unix 秒）、`local_time`（电脑本地时间，含毫秒）、`value`、`unit`、`display`、`state`、`function`、`attribute`、`secondary_value`、`secondary_unit`、`secondary_display`：
 
@@ -205,19 +206,21 @@ pc_time,local_time,value,unit,display,state,function,attribute,secondary_value,s
 {"t": 1794027869.307, "value": 5.0612, "unit": "V DC", "display": "5.0612 V DC", "state": "NORMAL", "function": "VDC", "type": "ble", "hex": "b4c50008020c00000000000000000000"}
 ```
 
-**抽样。** `--every 1s` 每秒写一行：取当时最新的读数。摘要中的统计量因此只覆盖已写入的行。需要每个通知（或要观察瞬态）时用 `--every 0`，长时间运行时用 `--every`。
+**抽样。** `--every 1s` 每秒写一行：取当时最新的读数。写入时刻按固定节拍，延迟不会累积。摘要中的统计量因此只覆盖已写入的行。需要每个通知（或要观察瞬态）时用 `--every 0`，长时间运行时用 `--every`。
 
 **状态行**在运行期间输出到 stdout（最先是一行 `started`，找到并启用适配器后输出 `connected`，之后每隔 `--status-every` 输出一行 `status`）：
 
 ```
 {"ok":true,"cmd":"log","event":"started","file":"...x.csv","format":"csv","duration_s":3.0,"every_s":0.0,"snapshot_every_s":1.0}
 {"ok":true,"cmd":"log","event":"connected","connect_s":2.41,"model":"FLUKE 289","adapter":"FA:28:90:00:00:01"}
-{"ok":true,"cmd":"log","event":"status","elapsed_s":3.5,"records":4,"last":"5.0627 V DC"}
+{"ok":true,"cmd":"log","event":"status","state":"logging","elapsed_s":3.5,"records":4,"last":"5.0627 V DC"}
 ```
+
+`state` 为 `logging`、`connecting`（首次连接之前）或 `reconnecting`（链路丢失之后）。后两种还带有 `attempts`（已失败次数）和 `last_error`，因此可以区分正在等待和卡死。
 
 **连接需要时间。** 每条命令都要先看到适配器的广播。IR3000 FC 每隔几秒才广播一次，而在上一次连接刚结束后，它可能要约 20 s 才重新开始广播（硬件实测）。因此 `--duration` 从首次连接时开始计算（`connect_s` 表示找到适配器用了多久），`--duration 30s` 的记录确实包含约 30 s 的读数。
 
-**重连与间隙。** 当蓝牙链路中断（万用表关机、适配器休眠、超出范围、"10 s 没有实时读数"）时，记录会输出 `link_lost`（带 `retry_for_s`），在 JSONL 文件中写入一个 `link_lost` 事件，每 3 s 重试一次，成功后输出 `reconnected`（带 `gap_s`）并继续追加到同一个文件。如果链路在 `--reconnect-for` 内没有恢复，记录会以 `stopped_by: "link_lost"` 结束，已写入的数据保留。只有当一个读数都没记录到时才会以 `LINK_LOST` 失败；从未连上的记录会立即以真实错误（`NOT_FOUND`、`DETACHED`，……）失败。
+**重连与间隙。** 当蓝牙链路中断（万用表关机、适配器休眠、超出范围、"10 s 没有实时读数"）时，记录会输出 `link_lost`（带 `retry_for_s`），在 JSONL 文件中写入一个 `link_lost` 事件，每 3 s 重试一次，成功后输出 `reconnected`（带 `gap_s`）并继续追加到同一个文件。如果链路在 `--reconnect-for` 内没有恢复，记录会以 `stopped_by: "link_lost"` 结束，已写入的数据保留。只有当一个读数都没记录到时才会以 `LINK_LOST` 失败；从未连上的记录会在第一次尝试后（或 `--wait-for` 到时后）以真实错误（`NOT_FOUND`、`DETACHED`，……）失败。输出文件在首次连接时才创建，因此启动失败不会留下空文件，也不会改动已有文件。如果有重试失败，摘要中的间隙会带 `attempts` 和 `last_error`。
 
 **停止。** `open289 stop`（从另一个终端或进程）约一秒内结束它；Ctrl+C、到达时长以及无法恢复的链路丢失同样会结束它。每写一行都会刷新文件，因此进程被杀最多只丢失最后一行。
 
@@ -300,6 +303,7 @@ $ open289 --sim press F4
 - **MIN MAX 有页面。** 第一次 `MINMAX` 启动 MIN MAX（`modes` 中有 `MIN_MAX_AVG`）。第二次停止它并打开**结果页**（F1 重新开始，F2 保存，`MINMAX` 或 F4 关闭）。在结果页按 F2 会打开**保存页**（F1 追加名称字符，F2 保存，F4 关闭）。关闭页面会回到测量屏幕。
 - **菜单不会阻塞查询。** 菜单、Save 面板、View Memory / Delete Memory 列表、Setup 面板及其各页，以及 INFO 帮助都只是叠在读数之上，`QDDB` 仍像在测量屏幕上一样应答（Save 面板打开时 HOLD 为开）。已在固件 V1.71 上验证。
 - **为什么查询会返回 `METER_BUSY`。** 在已保存项目查看页（View Mem）、MIN MAX 和记录的结果页（Peak 结果页未检查）、从结果页打开的保存页、关机确认，以及换档的短暂期间，万用表会以执行错误应答测量查询（`QDDB`、`QSLS`，……）。open289 把它命名为 `METER_BUSY`（退出码 5）。此时 `press` 会显示 `"state": "menu / result page open (measurement queries blocked)"`（沿用的历史措辞，实际指结果页或查看页）。请用按键（通常是 `F4`）或在万用表上关闭该页面，然后重试。
+- **万用表自身正在录制时**（`modes` 中有 `RECORD`），`read`、`live`、`log` 和 `raw QM` 可用，但万用表会拒绝 `QSLS` 和 `QRSI`。此时 `info` 照常返回其他内容，并带 `"saved": null`、`"recording": true` 和 `saved_error`；`memory` 以 `METER_BUSY` 失败。这时不要按 F4：它会停止录制，再按一次 F4 会丢弃录制。
 - `BACKLIGHT` 循环切换关闭、明亮、昏暗，在各页面中同样有效。
 - `ONOFF` 会被拒绝（`UNSAFE_OPERATION`，退出码 7），除非加 `--allow-off`。加上之后，万用表会请求确认（`turning off meter will break communication`）：`F1` 确认，`F4` 取消。按下 F1 之后万用表关机，适配器稍后也会自行关机，两者都无法远程开机。这在电脑上无法撤销。
 
@@ -379,7 +383,7 @@ python -m open289.sim audit [--clear]                 # every GATT write the too
 | `info` | 适配器和万用表的身份、电量、存储水平、时钟、已保存数量 | |
 | `read` | 当前完整的显示状态（功能、量程、模式、所有读数） | `--every EVERY`（每个间隔一个快照，例如 `1s`）、`-n`、`--count COUNT`（配合 `--every`：N 个快照后停止）、`--for FOR_`（配合 `--every`：持续这么久后停止，例如 `5m`） |
 | `live` | 来自 BLE 通知的实时读数（~4/s），每行一个 JSON | `-n`、`--count COUNT`、`--for FOR_`（例如 `30s`）、`--raw`（包含原始字节）、`--timeout TIMEOUT`（10 s 没有读数即为错误） |
-| `log` | 把读数记录到 CSV / JSONL 文件 | `--out`、`-o OUT`（`data/log_<time>.csv`）、`--format {csv,jsonl}`、`--duration`、`-d DURATION`（`forever`）、`--every EVERY`（`0`）、`--snapshot-every SNAPSHOT_EVERY`（`0`）、`--status-every STATUS_EVERY`（`10s`）、`--reconnect-for RECONNECT_FOR`（`5m`） |
+| `log` | 把读数记录到 CSV / JSONL 文件 | `--out`、`-o OUT`（`data/log_<time>.csv`）、`--format {csv,jsonl}`、`--duration`、`-d DURATION`（`forever`）、`--every EVERY`（`0`）、`--snapshot-every SNAPSHOT_EVERY`（`0`）、`--status-every STATUS_EVERY`（`10s`）、`--reconnect-for RECONNECT_FOR`（`5m`）、`--wait-for WAIT_FOR`（`0`） |
 | `memory` | 已保存的测量值、MIN MAX、峰值会话和记录 | `--detail`（配合 `--text`：列出每个读数） |
 | `recording` | 把趋势记录 INDEX 下载为 CSV / JSONL | `index`、`--out`、`-o OUT`（`data/recording<INDEX>_<time>.csv`）、`--format {csv,jsonl}`、`--start START`（0）、`--limit LIMIT`（结束索引）、`--no-batch` |
 | `press` | 模拟面板按键 | `KEY [KEY ...]`、`--held`、`--settle SETTLE`（1.0 s）、`--allow-off` |
@@ -387,7 +391,7 @@ python -m open289.sim audit [--clear]                 # every GATT write the too
 | `selftest` | 对适配器、链路和万用表的只读健康检查 | |
 | `stop` | 干净地结束正在运行的 `live` / `read --every` / `log` | |
 
-时长（`--every`、`--for`、`--duration`、`--snapshot-every`、`--status-every`、`--reconnect-for`）接受 `ms`、`s`、`m`（或 `min`）、`h`、`d`；纯数字表示秒：`500ms`、`30`、`90s`、`5m`、`1.5h`、`2d`。`forever`（也可写 `inf`、`until-stop`）表示不限时（用于 `--duration`）。
+时长（`--every`、`--for`、`--duration`、`--snapshot-every`、`--status-every`、`--reconnect-for`、`--wait-for`）接受 `ms`、`s`、`m`（或 `min`）、`h`、`d`；纯数字表示秒：`500ms`、`30`、`90s`、`5m`、`1.5h`、`2d`。`forever`（也可写 `inf`、`until-stop`）表示不限时（用于 `--duration`）。
 
 `stop` 会写入一个请求文件，正在运行的 `live`、`read --every` 或 `log`（在任何进程中）约一秒内就会看到它；它不需要适配器。`recording` 和一次性命令不响应它。
 
@@ -398,7 +402,7 @@ python -m open289.sim audit [--clear]                 # every GATT write the too
 错误是一个对象加非零退出码：
 
 ```
-{"ok":false,"cmd":"read","error":{"code":"METER_BUSY","message":"'QDDB' -> EXECUTION_ERROR","hint":"the meter shows a page that blocks queries (a MIN MAX / Peak / recording result page or a saved-item viewer): close it on the meter (or with open289 press, usually F4), then retry"}}
+{"ok":false,"cmd":"read","error":{"code":"METER_BUSY","message":"'QDDB' -> EXECUTION_ERROR","hint":"the meter shows a page that blocks queries (a MIN MAX / Peak / recording result page or a saved-item viewer): close it on the meter (or with open289 press, usually F4), then retry. First check open289 read: if it answers with RECORD in modes, the meter itself is recording: do NOT press F4 (it stops the recording, and a second F4 discards it)"}}
 ```
 
 `--text` 输出同样数据的人类可读形式：`live` 每个读数一行（`HH:MM:SS.mmm  value unit`，副读数跟在 `|` 之后），`read`、`memory`、`press` 和 `selftest` 是简短的表格，`recording` 每条记录一行，`log` 是简短的摘要。`--text` 下的错误是 `error CODE: message` 加一行 `hint:`。脚本和智能体应使用 JSON。
@@ -412,7 +416,7 @@ python -m open289.sim audit [--clear]                 # every GATT write the too
 | `INVALID_ARG` | 2 | 参数无法解析或超出范围（时长、按键、索引）：修正命令 |
 | `NOT_FOUND` | 3 | 没有 IR3000 FC 在广播：唤醒适配器（按按钮直到 LED 闪绿灯），靠近一些，关闭手机上的 Fluke Connect |
 | `BUSY` | 4 | 另一个 open289 进程占用了适配器（等待，或 `open289 stop`）；在 MCP 服务器中还可能是正在运行的后台记录 |
-| `METER_BUSY` | 5 | 万用表应答 EXECUTION_ERROR：结果页（MIN MAX、记录）、已保存项目查看页或关机确认处于打开状态；在万用表上或用 `press F4` 关闭它 |
+| `METER_BUSY` | 5 | 万用表应答 EXECUTION_ERROR：结果页（MIN MAX、记录）、已保存项目查看页或关机确认处于打开状态；在万用表上或用 `press F4` 关闭它，但 `read` 显示 `RECORD` 时不要按（F4 会停止录制） |
 | `DETACHED` | 5 | 适配器报告没有通电的万用表（据 Fluke 应用，此时它会报告 `FLUKE PC3000`；在硬件上未观察到）：把它装到红外口上，打开万用表 |
 | `NO_DATA` | 5 | 万用表没有该请求对应的数据，例如没有该索引的已保存条目：检查 `memory` |
 | `TIMEOUT` | 6 | 一次性命令超过了 `--max-wall`，或 `--timeout` 秒内没有读数：靠近一些，检查万用表是否开机，调大 `--max-wall` |
@@ -449,7 +453,7 @@ claude mcp add open289 -- open289-mcp
 | `press` | `press` | `keys`（必填，1..20 个，取自 `F1 F2 F3 F4 UP DOWN LEFT RIGHT HOLD MINMAX RANGE INFO BACKLIGHT ONOFF`）、`held`（false）、`allow_off`（false）、`max_wall`。每次按键之后的显示状态，带 `changed` 和 `note`，以及顶层 `warnings`（`KEY_IGNORED`、`LEAD_ALERT_POSSIBLE`、`MENU_STATE_UNKNOWN`），与 CLI 相同 |
 | `query` | `raw` | `commands`（必填，1..10 个，例如 `["ID","QM"]`）、`max_wall`。只读：`ID`、`IM`、`Q*`；其他任何命令在到达万用表之前就会以 `UNSAFE_OPERATION` 拒绝（MCP 中没有 `--unsafe`） |
 | `selftest` | `selftest` | `max_wall`。检查项 S01-S09；失败时返回 `SELFTEST_FAILED` 及失败的检查项 |
-| `log_start` | 后台运行的 `log` | `duration`（`10m`；`forever` = 直到 `log_stop`；必须 > 0）、`every`（`0`）、`snapshot_every`（`0`）、`out`、`format`、`reconnect_for`（`5m`）。返回任务 id 和文件 |
+| `log_start` | 后台运行的 `log` | `duration`（`10m`；`forever` = 直到 `log_stop`；必须 > 0）、`every`（`0`）、`snapshot_every`（`0`）、`out`、`format`、`reconnect_for`（`5m`）、`wait_for`（`0`）。返回任务 id 和文件 |
 | `log_status` | 无（读取任务的输出） | `job`（最近一个）。状态（running / done / failed）、目前的记录数、最后一条状态行、文件，结束后还有其摘要 |
 | `log_stop` | `stop` | `job`（最近一个）。干净地停止并返回摘要：文件、记录数、时长、每种单位的 min / max / mean、链路间隙。不带 `job` 时，它还会停止在别处（终端、其他客户端）启动的 `log` 或 `live`；`already_ended: true` = 它在此之前已经结束 |
 

@@ -103,6 +103,24 @@ async def cmd_scan(args):
          or 'no IR3000 FC adapters found')
 
 
+RECORDING_HINT = ('wait until the recording ends, or ask the user before stopping it. Do NOT press F4: it stops the '
+                  'recording, and a second F4 discards it unsaved. read, live, log and raw QM work meanwhile')
+
+
+async def saved_counts(m):
+    """(counts, None), or (None, error dict + 'recording') when the meter refuses QSLS but its display still answers:
+    seen while the meter itself records. A page that blocks every query raises METER_BUSY as before."""
+    try:
+        return await m.saved_counts(), None
+    except MeterError as e:
+        if e.ack != 'EXECUTION_ERROR':
+            raise
+        if 'RECORD' in (await m.display()).mode:
+            return None, {'recording': True, 'code': 'METER_BUSY', 'hint': RECORDING_HINT,
+                          'message': 'the meter is recording and does not list its saved items meanwhile'}
+        return None, {'recording': False, **e.to_dict()}
+
+
 async def cmd_info(args):
     async with Link(args.address, args.verbose) as link:
         c, m = link.client, link.meter
@@ -125,7 +143,10 @@ async def cmd_info(args):
                 except (MeterError, ValueError):
                     meter[key] = None
             out['meter'] = meter
-            out['saved'] = await m.saved_counts()
+            out['saved'], err = await saved_counts(m)
+            if err:
+                out['recording'] = err.pop('recording')
+                out['saved_error'] = err
 
     def text(o):
         a, mt = o['adapter'], o['meter']
@@ -134,7 +155,7 @@ async def cmd_info(args):
             return '\n'.join(lines + ['meter   : not attached / off (adapter reports FLUKE PC3000)'])
         lines += [f"meter   : {mt['model']}  firmware {mt['firmware']}  serial {mt['serial']}",
                   f"battery : {mt['battery']}   memory: {mt['memory_level']}   clock: {mt['clock']} (meter local time)",
-                  f"saved   : {o['saved']}"]
+                  f"saved   : {o['saved'] or 'unknown: ' + o['saved_error']['message']}"]
         return '\n'.join(lines)
     emit(out, text)
 
@@ -238,9 +259,12 @@ async def cmd_log(args):
     snap = parse_duration(args.snapshot_every, '--snapshot-every') or 0.0
     status = parse_duration(args.status_every, '--status-every') or 0.0
     reconnect = parse_duration(args.reconnect_for, '--reconnect-for') or 0.0
+    wait_for = parse_duration(args.wait_for, '--wait-for')
+    if wait_for is None:                 # 'forever'
+        wait_for = float('inf')
     clear_stop_request()
     summary = await run_log(address=args.address, out_path=out, fmt=fmt, duration=duration, every=every,
-                            snapshot_every=snap, status_every=status, reconnect_for=reconnect,
+                            snapshot_every=snap, status_every=status, reconnect_for=reconnect, wait_for=wait_for,
                             verbose=args.verbose, emit=emit)
 
     def text(o):
@@ -255,7 +279,9 @@ async def cmd_memory(args):
     async with Link(args.address, args.verbose) as link:
         await link.require_meter()
         m = link.meter
-        counts = await m.saved_counts()
+        counts, err = await saved_counts(m)
+        if err:
+            raise Open289Error(err['code'], err['message'], err.get('hint'))
         items, errors = [], []
         for key, get in (('measurements', m.saved_measurement), ('minmax', m.minmax_session),
                          ('peak', m.peak_session), ('recordings', m.recording)):
@@ -700,6 +726,8 @@ def build_parser():
                    help='also record the full display (modes, MIN/MAX/AVG) at this interval, e.g. 10s')
     p.add_argument('--status-every', default='10s', help='status line interval on stdout (0 = off)')
     p.add_argument('--reconnect-for', default='5m', help='keep retrying this long after the link is lost (0 = stop)')
+    p.add_argument('--wait-for', default='0',
+                   help='keep trying this long to connect the first time, e.g. 10m or forever (0 = one attempt)')
 
     p = sub.add_parser('memory', help='saved measurements, min/max, peak sessions and recordings')
     p.add_argument('--detail', action='store_true', help='with --text: list every reading')

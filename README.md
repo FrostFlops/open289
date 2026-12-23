@@ -213,6 +213,7 @@ open289 log --every 1s --duration 8h --out night.csv                    # one re
 | `--snapshot-every` | `0` (off) | also record the full display (modes, MIN / MAX / AVG) at this interval, e.g. `10s` |
 | `--status-every` | `10s` | status line on stdout; `0` = off |
 | `--reconnect-for` | `5m` | keep retrying this long after the link is lost; `0` = end the log at the first loss |
+| `--wait-for` | `0` | keep trying this long to connect the first time (`10m`, `forever`); `0` = one attempt |
 
 **CSV** columns: `pc_time` (Unix seconds), `local_time` (PC local time with milliseconds), `value`, `unit`, `display`,
 `state`, `function`, `attribute`, `secondary_value`, `secondary_unit`, `secondary_display`:
@@ -240,7 +241,8 @@ answer) and `display` (the same object as a `read` snapshot). A failed snapshot 
 {"t": 1794027869.307, "value": 5.0612, "unit": "V DC", "display": "5.0612 V DC", "state": "NORMAL", "function": "VDC", "type": "ble", "hex": "b4c50008020c00000000000000000000"}
 ```
 
-**Decimation.** `--every 1s` writes one row per second: the latest reading at that moment. The statistics in the
+**Decimation.** `--every 1s` writes one row per second: the latest reading at that moment. The ticks are a
+fixed grid, so delays do not add up. The statistics in the
 summary then cover only the written rows. Use `--every 0` when you need every notification (or to see
 transients), `--every` for long runs.
 
@@ -250,8 +252,11 @@ armed, then a `status` line every `--status-every`):
 ```
 {"ok":true,"cmd":"log","event":"started","file":"...x.csv","format":"csv","duration_s":3.0,"every_s":0.0,"snapshot_every_s":1.0}
 {"ok":true,"cmd":"log","event":"connected","connect_s":2.41,"model":"FLUKE 289","adapter":"FA:28:90:00:00:01"}
-{"ok":true,"cmd":"log","event":"status","elapsed_s":3.5,"records":4,"last":"5.0627 V DC"}
+{"ok":true,"cmd":"log","event":"status","state":"logging","elapsed_s":3.5,"records":4,"last":"5.0627 V DC"}
 ```
+
+`state` is `logging`, `connecting` (before the first connection) or `reconnecting` (after a loss). The last two also
+carry `attempts` (failed tries so far) and `last_error`, so a waiting log can be told from a hung one.
 
 **Connecting takes time.** Every command first has to see the adapter advertise. The IR3000 FC advertises only every
 few seconds, and right after a previous connection ends it can take about 20 s before it advertises again (measured on
@@ -262,8 +267,10 @@ took), so a `--duration 30s` log really holds about 30 s of readings.
 s") the log prints `link_lost` (with `retry_for_s`), writes a `link_lost` event into a JSONL file, retries every 3 s,
 and on success prints `reconnected` (with `gap_s`) and carries on appending to the same file. If the link does not
 come back within `--reconnect-for`, the log ends with `stopped_by: "link_lost"` and the data written so far is kept.
-It fails with `LINK_LOST` only when not one reading was logged; a log that never connected at all fails at once with
-the real error (`NOT_FOUND`, `DETACHED`, ...).
+It fails with `LINK_LOST` only when not one reading was logged; a log that never connected at all fails with
+the real error (`NOT_FOUND`, `DETACHED`, ...) after the first attempt, or after `--wait-for`. The output file is
+created at the first connection, so a failed start leaves no empty file and does not touch an existing one. A gap in
+the summary has `attempts` and `last_error` when retries failed.
 
 **Stopping.** `open289 stop` (from another terminal or process) ends it within about a second; so do Ctrl+C, the
 duration, and an unrecoverable link loss. The file is flushed after every row, so a killed process loses at most the
@@ -408,6 +415,9 @@ What was observed on the hardware:
   open289 names it `METER_BUSY` (exit 5). `press` then shows `"state": "menu / result page open (measurement queries
   blocked)"` (historical wording; it means a result page or viewer). Close the page with the keys (usually `F4`) or on
   the meter, then retry.
+- **While the meter itself records** (`RECORD` in `modes`) `read`, `live`, `log` and `raw QM` work, but the meter
+  refuses `QSLS` and `QRSI`. `info` then returns everything else with `"saved": null`, `"recording": true` and `saved_error`; `memory`
+  fails with `METER_BUSY`. Do NOT press F4 then: it stops the recording, and a second F4 discards it.
 - `BACKLIGHT` cycles off, bright, dim, also on the pages.
 - `ONOFF` is refused (`UNSAFE_OPERATION`, exit 7) unless `--allow-off`. With it, the meter asks for confirmation
   (`turning off meter will break communication`): `F1` confirms, `F4` cancels. After F1 the meter is off, the
@@ -513,7 +523,7 @@ Global options go before the command:
 | `info` | adapter and meter identity, battery, memory level, clock, saved counts | |
 | `read` | full display state now (function, range, modes, all readings) | `--every EVERY` (one snapshot per interval, e.g. `1s`), `-n`, `--count COUNT` (with `--every`: stop after N snapshots), `--for FOR_` (with `--every`: stop after this long, e.g. `5m`) |
 | `live` | real-time readings from BLE notifications (~4/s), one JSON line each | `-n`, `--count COUNT`, `--for FOR_` (e.g. `30s`), `--raw` (include the raw bytes), `--timeout TIMEOUT` (10 s without a reading is an error) |
-| `log` | log readings to a CSV / JSONL file | `--out`, `-o OUT` (`data/log_<time>.csv`), `--format {csv,jsonl}`, `--duration`, `-d DURATION` (`forever`), `--every EVERY` (`0`), `--snapshot-every SNAPSHOT_EVERY` (`0`), `--status-every STATUS_EVERY` (`10s`), `--reconnect-for RECONNECT_FOR` (`5m`) |
+| `log` | log readings to a CSV / JSONL file | `--out`, `-o OUT` (`data/log_<time>.csv`), `--format {csv,jsonl}`, `--duration`, `-d DURATION` (`forever`), `--every EVERY` (`0`), `--snapshot-every SNAPSHOT_EVERY` (`0`), `--status-every STATUS_EVERY` (`10s`), `--reconnect-for RECONNECT_FOR` (`5m`), `--wait-for WAIT_FOR` (`0`) |
 | `memory` | saved measurements, MIN MAX, peak sessions and recordings | `--detail` (with `--text`: list every reading) |
 | `recording` | download trend recording INDEX to CSV / JSONL | `index`, `--out`, `-o OUT` (`data/recording<INDEX>_<time>.csv`), `--format {csv,jsonl}`, `--start START` (0), `--limit LIMIT` (end index), `--no-batch` |
 | `press` | simulate front-panel keys | `KEY [KEY ...]`, `--held`, `--settle SETTLE` (1.0 s), `--allow-off` |
@@ -521,7 +531,7 @@ Global options go before the command:
 | `selftest` | read-only health check of adapter, link and meter | |
 | `stop` | end a running `live` / `read --every` / `log` cleanly | |
 
-Durations (`--every`, `--for`, `--duration`, `--snapshot-every`, `--status-every`, `--reconnect-for`) take `ms`, `s`,
+Durations (`--every`, `--for`, `--duration`, `--snapshot-every`, `--status-every`, `--reconnect-for`, `--wait-for`) take `ms`, `s`,
 `m` (or `min`), `h`, `d`; a bare number is seconds: `500ms`, `30`, `90s`, `5m`, `1.5h`, `2d`. `forever` (also `inf`,
 `until-stop`) means no limit (for `--duration`).
 
@@ -539,7 +549,7 @@ stderr. Values are in SI base units; `display` is the text from the meter. Times
 Errors are one object and a non-zero exit code:
 
 ```
-{"ok":false,"cmd":"read","error":{"code":"METER_BUSY","message":"'QDDB' -> EXECUTION_ERROR","hint":"the meter shows a page that blocks queries (a MIN MAX / Peak / recording result page or a saved-item viewer): close it on the meter (or with open289 press, usually F4), then retry"}}
+{"ok":false,"cmd":"read","error":{"code":"METER_BUSY","message":"'QDDB' -> EXECUTION_ERROR","hint":"the meter shows a page that blocks queries (a MIN MAX / Peak / recording result page or a saved-item viewer): close it on the meter (or with open289 press, usually F4), then retry. First check open289 read: if it answers with RECORD in modes, the meter itself is recording: do NOT press F4 (it stops the recording, and a second F4 discards it)"}}
 ```
 
 `--text` prints a human-readable form of the same data: one line per reading for `live` (`HH:MM:SS.mmm  value unit`
@@ -556,7 +566,7 @@ Every error has a `code`, a `message` and (mostly) a `hint`; the exit code follo
 | `INVALID_ARG` | 2 | an argument cannot be parsed or is out of range (duration, key, index): fix the command |
 | `NOT_FOUND` | 3 | no IR3000 FC is advertising: wake the adapter (button until the LED flashes green), come closer, close Fluke Connect on phones |
 | `BUSY` | 4 | another open289 process holds the adapter (wait, or `open289 stop`); in the MCP server also a running background log |
-| `METER_BUSY` | 5 | the meter answers EXECUTION_ERROR: a result page (MIN MAX, recording), a saved-item viewer or the power-off confirmation is open; close it on the meter or with `press F4` |
+| `METER_BUSY` | 5 | the meter answers EXECUTION_ERROR: a result page (MIN MAX, recording), a saved-item viewer or the power-off confirmation is open; close it on the meter or with `press F4`, but not while `read` shows `RECORD` (F4 stops the recording) |
 | `DETACHED` | 5 | the adapter reports no powered meter (per the Fluke app it then reports `FLUKE PC3000`; not observed on hardware): seat it on the IR port, switch the meter on |
 | `NO_DATA` | 5 | the meter has no data for the request, e.g. no saved item with that index: check `memory` |
 | `TIMEOUT` | 6 | a one-shot command passed `--max-wall`, or no reading for `--timeout` seconds: move closer, check the meter is on, raise `--max-wall` |
@@ -599,7 +609,7 @@ so the adapter is connected and released per call, a hang never blocks the serve
 | `press` | `press` | `keys` (required, 1..20 of `F1 F2 F3 F4 UP DOWN LEFT RIGHT HOLD MINMAX RANGE INFO BACKLIGHT ONOFF`), `held` (false), `allow_off` (false), `max_wall`. The display state after each key, with `changed` and `note`, plus top-level `warnings` (`KEY_IGNORED`, `LEAD_ALERT_POSSIBLE`, `MENU_STATE_UNKNOWN`), as for the CLI |
 | `query` | `raw` | `commands` (required, 1..10, e.g. `["ID","QM"]`), `max_wall`. Read-only: `ID`, `IM`, `Q*`; anything else is refused with `UNSAFE_OPERATION` before it reaches the meter (there is no `--unsafe` in MCP) |
 | `selftest` | `selftest` | `max_wall`. The checks S01-S09; a failure returns `SELFTEST_FAILED` with the failed checks |
-| `log_start` | `log` in the background | `duration` (`10m`; `forever` = until `log_stop`; must be > 0), `every` (`0`), `snapshot_every` (`0`), `out`, `format`, `reconnect_for` (`5m`). Returns a job id and the file |
+| `log_start` | `log` in the background | `duration` (`10m`; `forever` = until `log_stop`; must be > 0), `every` (`0`), `snapshot_every` (`0`), `out`, `format`, `reconnect_for` (`5m`), `wait_for` (`0`). Returns a job id and the file |
 | `log_status` | none (reads the job's output) | `job` (the latest). State (running / done / failed), records so far, the last status line, the file, and when ended its summary |
 | `log_stop` | `stop` | `job` (the latest). Stops cleanly and returns the summary: file, records, duration, min / max / mean per unit, link gaps. Without `job` it also stops a `log` or `live` started elsewhere (a terminal, another client); `already_ended: true` = it had ended before |
 

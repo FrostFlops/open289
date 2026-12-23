@@ -49,7 +49,7 @@
 | 情形 | QDDB / 查询 |
 |---|---|
 | 测量界面 | 可用 |
-| HOLD、AutoHOLD、MIN MAX 会话、Peak 会话、REL、低通、正在进行的录制 | 可用；`modes` 显示 `HOLD`、`AUTO_HOLD`、`MIN_MAX_AVG`（MIN MAX 和 Peak；Peak 会话另有副功能 `PEAK_MIN_MAX`）、`REL`、`REL_PERCENT`、`LOW_PASS_FILTER`、`RECORD` |
+| HOLD、AutoHOLD、MIN MAX 会话、Peak 会话、REL、低通、正在进行的录制 | 可用；`modes` 显示 `HOLD`、`AUTO_HOLD`、`MIN_MAX_AVG`（MIN MAX 和 Peak；Peak 会话另有副功能 `PEAK_MIN_MAX`）、`REL`、`REL_PERCENT`、`LOW_PASS_FILTER`、`RECORD`。例外：录制期间 `QSLS` 和 `QRSI` 会被拒绝（PROTOCOL.zh-CN.md 6.9） |
 | Menu、Save 面板（从测量界面打开）、Delete Memory、View Memory 列表、Setup 面板及其各页、INFO 帮助 | 可用（它们覆盖在读数之上；QDDB 的应答与测量界面相同，只是 Save 面板打开期间万用表处于 HOLD） |
 | 已保存项目查看器（View Mem） | 被阻塞（`EXECUTION_ERROR`） |
 | MIN MAX 和录制的结果页 | 被阻塞（Peak 结果页未检查） |
@@ -110,14 +110,14 @@ Menu 项 REL（F1 REL、F2 REL %）。REL 显示差值读数，下方是 "Refere
 | 光标所在项 | F1 | F2 | F3 | F4 |
 |---|---|---|---|---|
 | Save | +Name | Save | - | Close |
-| Record | 软键未记录（Recording 页面从此项进入，见下文） | | | 未记录 |
+| Record | Record（打开 Recording 页面，见下文） | - | - | Close |
 | View Memory | View | - | - | Close |
 | Delete | Open | - | - | Close |
 
 - **F2 Save** 保存读数并立即回到测量界面（HOLD 解除）。每次保存增加一个测量项目。
 - **+Name** 打开名称列表（Save n、MinMax n、Recording n、Motor n、Panel n、Circuit n、Control n、Battery n；n 是下一个序号）。F1 Save、F3 Reset-#（从未按过：重置计数器）、F4 Close，它直接回到测量界面并解除 HOLD。DOWN 会回绕。
 - 面板上的 **F4 Close**：回到测量界面，HOLD 解除。
-- **Record** 打开 "Recording" 页面（从 Record 项打开它的按键没有记录）：Set Duration（天 时 分，默认 00 00 01）、Set Sample Interval（分 秒，默认 00 01）、Memory Available。F1 Edit（数字编辑器，OK / Cancel）、F2 Start、F4 Cancel。正在进行的录制显示 "Recording" 横幅、Start Time、Remaining Time、Interval Samples、Events；`modes` = `RECORD`；F4 Stop。录制期间，HOLD 显示 HOLD 横幅，冻结屏幕并清空所有软键标签，因此在解除 HOLD 之前不提供 F4 Stop（录制继续；再按一次 HOLD 解除）。RANGE 可用（自动变手动）；MINMAX 和 F1 被忽略；INFO 打开帮助。到达设定时长或按 Stop 时，会出现 "Stopped" + "Recording" 页面（Duration、Interval Samples、Events；F2 Save、F3 Trend、F4 Close；QDDB 被阻塞）。在 Trend 中：F2 Save、F3 Summary、F4 Close。Save 打开 Save 面板（+Name、Save、Close）。**不保存就 Close 会丢弃该录制。**
+- **Record**，再按 F1 Record 打开 "Recording" 页面并解除 HOLD：Set Duration（天 时 分，默认 00 00 01）、Set Sample Interval（分 秒，默认 00 01）、Memory Available。F1 Edit（数字编辑器，OK / Cancel）、F2 Start、F4 Cancel。正在进行的录制显示 "Recording" 横幅、Start Time、Remaining Time、Interval Samples、Events；`modes` = `RECORD`；F4 Stop。录制期间，HOLD 显示 HOLD 横幅，冻结屏幕并清空所有软键标签，因此在解除 HOLD 之前不提供 F4 Stop（录制继续；再按一次 HOLD 解除）。RANGE 可用（自动变手动）；MINMAX 和 F1 被忽略；INFO 打开帮助。到达设定时长或按 Stop 时，会出现 "Stopped" + "Recording" 页面（Duration、Interval Samples、Events；F2 Save、F3 Trend、F4 Close；QDDB 被阻塞）。在 Trend 中：F2 Save、F3 Summary、F4 Close。Save 打开 Save 面板（+Name、Save、Close）。**不保存就 Close 会丢弃该录制。**
 - **View Memory，View** 打开 "View Memory" 面板，第 1 列为 Measurement、Min Max、Peak，第 2 列为 Recording；F1 View、F4 Close。进入时解除 HOLD。查看器（全部都阻塞 QDDB）：
   - Measurement：出现 "View Mem" 横幅，全屏显示已保存的读数，状态栏显示其时间和日期。F1 Prev（较旧）、F2 Next（较新，到最新为止）、F3 Delete（从未按过）、F4 Close（直接回到测量界面）。UP 和 DOWN 改变对比度。
   - Recording：摘要（"View Mem" + "Recording" 横幅、最后一个值、条形图、Start Time、Duration、Interval Samples、Events）。F1 Prev、F2 Next、F3 Trend、F4 Close。没有删除键。Trend：整个录制的曲线图，页眉为起始时间和缩放 "x1"，图下方有光标及其数值和时间。LEFT 和 RIGHT 把光标移动一个采样点（长按：两个），UP 放大（以光标为中心 x2，y 轴重新缩放），DOWN 缩小；F3 Summary、F4 Close。
@@ -288,7 +288,8 @@ Home 在什么都没接时为 "OL ohm Lo Ohms"，条形图 0 到 50，固定 "Ma
 - **更改 dBm 参考值**：只有当状态显示副功能 `DBM` 时才可以（V~ 或 mV~；`DBM_HERTZ` 未检查）。主界面 F3 Ref 打开 "dBm Reference" 页面；每次 UP 或 DOWN 移动一个预设（4、8、16、25、32、50、75、600、1000 ohm）并立即生效。第一次按键之后，检查 `changed` 是否列出了 `db_ref`（CLI 和 MCP 中都适用；MCP `press` 的状态不含读数，所以 `DB_REF` 本身只出现在 CLI 的状态中或单独的 `read` 中）。如果没有，说明页面没有打开，那次按键只是一个对比度步进：反向按一次，并且不要按 F4（在测量界面上它会打开 Setup）。完成后 F4 Close；之后恢复为 600。
 - **回到自动量程**：长按 RANGE。在 REL、二极管、LoZ V~ 和 LoZ Ohm 中，RANGE 和长按 RANGE 被忽略，在温度中 RANGE 被忽略。连续性（固定 MAN 500 ohm）、低通（MAN 1000 V）和 nS（MAN 50 nS）也使用固定量程；那里没有试过 RANGE。
 - **保存一个读数**（从普通测量界面）：F2 Save 打开 Save 面板并让万用表进入 HOLD；然后按 F2 Save。只有当 Save 面板光标在 Save 上时才会保存，因为面板会在上次使用的项目上重新打开，而光标在协议上不可见（在 View Memory 和 Delete 上 F2 是破折号；在 Record 上没有记录）。第二次 F2 之后，检查 `modes` 不再显示 `HOLD`（已保存，立即回到测量界面）。如果仍显示 `HOLD`，说明面板仍然打开，光标在另一项上：按一次 F4 Close（解除 HOLD），并且不要在那里按 F1 或 F3（光标可能在 Delete 上）。如果第一次 F2 没有带来 `HOLD`，说明 Save 面板没有打开，因为打开着另一个浮层，可能是 Setup：停下，并在下一个软键之前弄清万用表在哪里。
-- **录制**（没有端到端验证：从 Record 项打开 Recording 页面的按键没有记录，而且 Save 光标在协议上不可见）：F2 Save；在有人读面板的情况下把光标移到 Record；打开它；如有需要用 F1 Edit 调整 Duration 和 Interval；F2 Start。录制运行期间 `modes` 显示 `RECORD`。状态变为阻塞时，录制已经结束：按 F2 Save，然后在 Save 面板上再按 F2 Save（之后万用表去了哪里没有记录）。不保存就 Close 会丢弃该录制。
+- **录制**（2026-12-23 按此流程启动过；Save 光标在协议上不可见）：F2 Save；在有人读面板的情况下把光标移到 Record；F1 Record（HOLD 解除）；如有需要用 F1 Edit 调整 Duration 和 Interval；F2 Start。录制运行期间 `modes` 显示 `RECORD`。状态变为阻塞时，录制已经结束：按 F2 Save，然后在 Save 面板上再按 F2 Save，最后按一次 F4。不保存就 Close 会丢弃该录制。
+- **停止正在进行的录制并保存**（2026-12-18 观察到，从 `RECORD`、未开 HOLD 开始，每次只按一个键）：F4 Stop（`changed` 为 `["view"]`，阻塞）、F2 Save（仍阻塞）、F2 Save（仍阻塞）、F4 Close（回到测量屏幕，`modes` 为空）。之后 `memory` 会列出该录制。第二次 F2 前后的状态相同，所以要数清按键：在它之前按 F4 会丢弃录制。第二次 F2 回到结果页这一点是推断（DERIVED）。
 - **INFO 帮助**：INFO 为当前屏幕打开帮助页，但其文字只出现在 LCD 上，协议上什么都不会返回，所以它对看不到屏幕的智能体没有帮助。F4 Close 返回（在 Setup 内打开帮助时返回 Setup 面板）。
 
 ## 8. 各拨盘位置汇总

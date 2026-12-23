@@ -1254,6 +1254,8 @@ class VirtualMeter:
 
     def cmd_QSLS(self, arg):
         self._noarg(arg)
+        if 'RECORD' in self.st['modes']:     # refused while the meter records; QM / QDDB / live go on
+            raise _Ack(2)
         return ','.join(str(len(self._mem(k))) for k in ('recordings', 'minmax', 'peak', 'measurements'))
 
     def _saved(self, kind: str, arg: str) -> tuple[int, dict]:
@@ -1276,6 +1278,8 @@ class VirtualMeter:
         return b'#0' + encode_qmmsi(session_from('peak', i, d))
 
     def cmd_QRSI(self, arg):
+        if 'RECORD' in self.st['modes']:     # like QSLS
+            raise _Ack(2)
         i, d = self._saved('recordings', arg)
         return b'#0' + encode_qrsi(session_from('recording', i, d))
 

@@ -1,4 +1,5 @@
 """End-to-end CLI tests against the virtual IR3000 FC + Fluke 289 (conftest selects the simulator)."""
+import asyncio
 import csv
 import json
 import threading
@@ -6,7 +7,8 @@ import time
 
 import pytest
 
-from open289 import cli, sim
+from open289 import cli, logger, sim
+from open289.errors import Open289Error
 from open289.lock import AdapterLock
 
 
@@ -35,6 +37,27 @@ def test_info(capsys):
     assert o['adapter']['msp_fw'] == '01.00.15'
     assert o['meter']['attached'] and o['meter']['model'] == 'FLUKE 289'
     assert o['saved'] == {'recordings': 1, 'minmax': 0, 'peak': 1, 'measurements': 2}
+
+
+def test_info_and_memory_while_the_meter_records(capsys):
+    sim_set(modes=['RECORD'])
+    code, o = one(capsys, 'info')
+    assert code == 0 and o['ok'] and o['meter']['model'] == 'FLUKE 289' and o['meter']['battery']
+    assert o['saved'] is None and o['recording'] is True
+    assert o['saved_error']['code'] == 'METER_BUSY' and 'Do NOT press F4' in o['saved_error']['hint']
+    assert cli.main(['--text', 'info']) == 0 and 'recording' in capsys.readouterr().out
+    code, o = one(capsys, 'memory')
+    assert code == 5 and 'Do NOT press F4' in o['error']['hint']
+    code, o = one(capsys, 'recording', '0')
+    assert code == 5 and 'do NOT press F4' in o['error']['hint']
+    code, o = one(capsys, 'read')
+    assert code == 0 and o['modes'] == ['RECORD']
+
+
+def test_info_on_a_blocking_page_is_still_busy(capsys):
+    run(capsys, 'press', 'MINMAX', 'MINMAX', '--settle', '0')
+    code, o = one(capsys, 'info')
+    assert code == 5 and o['error']['code'] == 'METER_BUSY' and 'RECORD' in o['error']['hint']
 
 
 def test_read(capsys):
@@ -85,6 +108,89 @@ def test_log_jsonl_snapshots_and_decimation(capsys, tmp_path):
     qddb = [r for r in recs if r['type'] == 'qddb']
     assert 2 <= len(ble) <= 6                  # one reading per 0.5 s, not every packet
     assert qddb and qddb[0]['ack'] == 'OK' and qddb[0]['display']['function'] == 'V_DC'
+
+
+def test_log_every_is_a_fixed_grid(capsys, tmp_path):
+    out = tmp_path / 'grid.jsonl'
+    code, objs = run(capsys, 'log', '--duration', '6s', '--out', str(out), '--every', '0.2s', '--status-every', '0')
+    t = [json.loads(x)['t'] for x in open(out, encoding='utf-8')]
+    assert code == 0 and len(t) >= 26                         # re-timing from each row would lose ticks
+    mean = (t[-2] - t[0]) / (len(t) - 2)
+    assert 0.19 < mean < 0.215
+
+
+class FlakyLink:
+    """Link whose connection attempts fail while `down` says so."""
+    real = logger.Link
+    down = staticmethod(lambda n: False)
+    n = 0
+
+    def __new__(cls, *a, **k):
+        link = cls.real(*a, **k)
+        enter = link.__aenter__
+
+        async def aenter():
+            FlakyLink.n += 1
+            if cls.down(FlakyLink.n):
+                await asyncio.sleep(0.7)
+                raise Open289Error('NOT_FOUND', 'no adapter')
+            return await enter()
+        link.__aenter__ = aenter
+        return link
+
+
+@pytest.fixture
+def flaky(monkeypatch):
+    monkeypatch.setattr(logger, 'Link', FlakyLink)
+    monkeypatch.setattr(FlakyLink, 'n', 0)
+
+    def set_down(f):
+        monkeypatch.setattr(FlakyLink, 'down', staticmethod(f))
+    return set_down
+
+
+def test_log_not_found_leaves_files_alone(capsys, tmp_path, flaky):
+    flaky(lambda n: True)
+    new, old = tmp_path / 'new.csv', tmp_path / 'old.csv'
+    old.write_text('keep me')
+    for out in (new, old):
+        code, objs = run(capsys, 'log', '--duration', '1s', '--out', str(out))
+        assert code == 3 and objs[-1]['error']['code'] == 'NOT_FOUND'
+    assert not new.exists() and old.read_text() == 'keep me'
+
+
+def test_log_wait_for_first_connection(capsys, tmp_path, flaky):
+    flaky(lambda n: n == 1)
+    out = tmp_path / 'w.csv'
+    code, objs = run(capsys, 'log', '--duration', '0.5s', '--out', str(out), '--wait-for', '1m', '--status-every', '0.2s')
+    waiting = [o for o in objs if o.get('state') == 'connecting']
+    assert code == 0 and objs[-1]['stopped_by'] == 'duration' and objs[-1]['records'] > 0
+    assert waiting and waiting[-1]['attempts'] == 1 and 'NOT_FOUND' in waiting[-1]['last_error']
+    assert objs[-1]['gaps'] == []
+
+
+def test_log_stop_while_waiting(capsys, tmp_path, flaky):
+    flaky(lambda n: True)
+    t = threading.Timer(1.5, logger.request_stop)
+    t.start()
+    code, objs = run(capsys, 'log', '--out', str(tmp_path / 's.csv'), '--wait-for', 'forever')
+    t.join()
+    assert code == 0 and objs[-1]['stopped_by'] == 'stop' and objs[-1]['records'] == 0
+    assert not (tmp_path / 's.csv').exists()
+
+
+def test_log_reports_reconnect_attempts(capsys, tmp_path, flaky):
+    flaky(lambda n: n == 2)
+    drop = threading.Timer(1.0, lambda: sim_set(adapter_on=False))
+    back = threading.Timer(2.5, lambda: sim_set(adapter_on=True))
+    drop.start(), back.start()
+    code, objs = run(capsys, 'log', '--duration', '12s', '--out', str(tmp_path / 'r.jsonl'), '--status-every', '0.3s')
+    drop.join(), back.join()
+    assert code == 0
+    st = [o for o in objs if o.get('state') == 'reconnecting']
+    assert st and st[-1]['attempts'] >= 1 and 'NOT_FOUND' in st[-1]['last_error']
+    gap = objs[-1]['gaps'][0]
+    assert gap['to'] and gap['attempts'] >= 1 and any(o.get('event') == 'reconnected' for o in objs)
 
 
 def test_log_stop(capsys, tmp_path):

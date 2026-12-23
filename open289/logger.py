@@ -3,11 +3,13 @@
 One reading per notification (about 4 per second), or one per --every interval (the most recent reading at each
 tick). Optional periodic display snapshots (QDDB through the adapter pass-through) add what the live packets do not
 carry: modes (HOLD, MIN MAX, REL ...) and MIN/MAX/AVG values. A run ends at --duration, on "open289 stop", on
-Ctrl+C, or when the link is lost and does not come back within --reconnect-for.
+Ctrl+C, or when the link is lost and does not come back within --reconnect-for. The first connection is tried once,
+or for --wait-for; the output file is created when it succeeds.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
 import json
 import math
@@ -118,10 +120,24 @@ class _Writer:
         return self.side.name if self.side else None
 
 
+class _StopWaiting(Exception):
+    """The run ended (stop request, duration) while a connection attempt was in progress."""
+
+
+def _check_writable(path):
+    """Fail early on an unusable output path, without creating or truncating the file."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    existed = os.path.exists(path)
+    open(path, 'a').close()
+    if not existed:
+        os.remove(path)
+
+
 async def run_log(*, address, out_path, fmt='csv', duration=None, every=0.0, snapshot_every=0.0,
-                  status_every=10.0, reconnect_for=300.0, verbose=False, emit=print, live_timeout=10.0):
+                  status_every=10.0, reconnect_for=300.0, wait_for=0.0, verbose=False, emit=print, live_timeout=10.0):
     """Log until duration / stop request / Ctrl+C / unrecoverable link loss. Returns the summary dict."""
-    w = _Writer(out_path, fmt)
+    _check_writable(out_path)
+    w = None                         # opened at the first connection
     stats = _Stats()
     t_start = time.time()
     deadline = None                  # set at the first connection: --duration is logging time, not scan time
@@ -132,7 +148,9 @@ async def run_log(*, address, out_path, fmt='csv', duration=None, every=0.0, sna
     gaps = []
     stopped_by = None
     last_rec = None
-    last_written_t = 0.0
+    next_write = None                # --every: the next tick of the fixed grid
+    attempts = 0                     # failed connection attempts since the last connection
+    last_error = None
     pending = None                   # decimation: the most recent reading not yet written
     next_status = t_start + status_every if status_every else None
     meter_info = {}
@@ -146,22 +164,63 @@ async def run_log(*, address, out_path, fmt='csv', duration=None, every=0.0, sna
         return stopped_by is not None
 
     def write(rec, hexs):
-        nonlocal n_written, last_written_t
+        nonlocal n_written
         w.reading(rec, hexs)
         stats.add(rec['unit'], rec['value'])
         n_written += 1
-        last_written_t = rec['t']
+
+    def status(state):
+        nonlocal next_status
+        if not next_status or time.time() < next_status:
+            return
+        next_status = time.time() + status_every
+        o = {'ok': True, 'cmd': 'log', 'event': 'status', 'state': state, 'elapsed_s': round(time.time() - t_start, 1),
+             'records': n_written, 'last': last_rec and last_rec['display']}
+        if state != 'logging':
+            o.update(attempts=attempts, last_error=last_error)
+        emit(o)
+
+    async def retry_pause(state):
+        t_end = time.time() + 3.0
+        while time.time() < t_end and not finished():
+            status(state)
+            await asyncio.sleep(0.25)
+
+    @contextlib.asynccontextmanager
+    async def connection():
+        """A connected Link. While it connects (a scan alone takes up to 30 s) status lines and stop requests work."""
+        link = Link(address, verbose=verbose)
+        task = asyncio.create_task(link.__aenter__())
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=0.5)
+                if not task.done():
+                    status('reconnecting' if t_connected else 'connecting')
+                    if finished():
+                        raise _StopWaiting
+        except BaseException:
+            task.cancel()
+            await asyncio.wait({task})
+            if task.cancelled() or task.exception() is None:       # else __aenter__ cleaned up itself
+                await link.__aexit__(None, None, None)
+            raise
+        task.result()
+        try:
+            yield link
+        finally:
+            await link.__aexit__(None, None, None)
 
     emit({'ok': True, 'cmd': 'log', 'event': 'started', 'file': os.path.abspath(out_path), 'format': fmt,
           'duration_s': duration, 'every_s': every, 'snapshot_every_s': snapshot_every})
     try:
         while not finished():
             try:
-                link = Link(address, verbose=verbose)
-                async with link:
+                async with connection() as link:
                     model = await link.require_meter()
                     meter_info = {'model': model, 'adapter': link.client.address}
+                    attempts, last_error = 0, None
                     if t_connected is None:
+                        w = _Writer(out_path, fmt)
                         t_connected = time.time()
                         if duration:
                             deadline = t_connected + duration
@@ -210,8 +269,11 @@ async def run_log(*, address, out_path, fmt='csv', duration=None, every=0.0, sna
                     try:
                         silent_since = time.time()
                         while not finished():
+                            wait = 1.0
+                            if every and pending and next_write:
+                                wait = min(1.0, max(0.01, next_write - time.time()))     # wake up at the tick
                             try:
-                                t, data = await asyncio.wait_for(q.get(), timeout=1.0)
+                                t, data = await asyncio.wait_for(q.get(), timeout=wait)
                             except asyncio.TimeoutError:
                                 if link.lost.is_set() or not link.client.is_connected:
                                     raise Open289Error('LINK_LOST', 'BLE link lost')
@@ -229,13 +291,14 @@ async def run_log(*, address, out_path, fmt='csv', duration=None, every=0.0, sna
                                     write(rec, data.hex())
                                 else:
                                     pending = (rec, data.hex())
-                            if every and pending and time.time() - last_written_t >= every:
+                            now = time.time()
+                            if every and pending and (next_write is None or now >= next_write):
                                 write(*pending)
                                 pending = None
-                            if next_status and time.time() >= next_status:
-                                next_status = time.time() + status_every
-                                emit({'ok': True, 'cmd': 'log', 'event': 'status', 'elapsed_s': round(time.time() - t_start, 1),
-                                      'records': n_written, 'last': last_rec and last_rec['display']})
+                                # fixed grid: lateness does not add up; ticks missed in a gap are skipped
+                                next_write = now + every if next_write is None else \
+                                    next_write + every * (math.floor((now - next_write) / every) + 1)
+                            status('logging')
                     finally:
                         if snap_task:
                             snap_stop.set()                         # ends the loop after its current query
@@ -249,29 +312,43 @@ async def run_log(*, address, out_path, fmt='csv', duration=None, every=0.0, sna
                             await link.client.stop_notify(READING_CHR)
                         except Exception:  # noqa: BLE001
                             pass
+            except _StopWaiting:
+                break
             except Open289Error as e:
                 if e.code not in ('LINK_LOST', 'NOT_FOUND', 'BLE_ERROR', 'TIMEOUT', 'DETACHED'):
                     raise
-                if not meter_info:          # never connected: report the error instead of waiting to reconnect
-                    raise
+                attempts += 1
+                last_error = f'{e.code}: {e.message}'
+                if t_connected is None:     # never connected: report the error unless --wait-for still runs
+                    if time.time() - t_start >= wait_for:
+                        raise
+                    await retry_pause('connecting')
+                    continue
+                if pending:                 # the last reading before the gap, not a stale row after it
+                    write(*pending)
+                    pending = None
                 if not reconnect_for:
                     stopped_by = 'link_lost'
                     break
                 if not gaps or gaps[-1].get('to') is not None:
+                    attempts = 0            # this error is the loss itself, not a failed retry
                     gaps.append({'from': time.time(), 'to': None, 'reason': e.message})
                     w.event({'t': time.time(), 'type': 'event', 'event': 'link_lost', 'reason': e.message})
                     emit({'ok': True, 'cmd': 'log', 'event': 'link_lost', 'reason': e.message,
                           'retry_for_s': reconnect_for})
+                else:
+                    gaps[-1].update(attempts=attempts, last_error=last_error)
                 if time.time() - gaps[-1]['from'] > reconnect_for:
                     stopped_by = 'link_lost'
                     break
-                await asyncio.sleep(3.0)
+                await retry_pause('reconnecting')
     except (KeyboardInterrupt, asyncio.CancelledError):
         stopped_by = 'interrupted'
     finally:
         if pending:
             write(*pending)
-        w.close()
+        if w:
+            w.close()
         clear_stop_request()
     t_end = time.time()
     summary = {'ok': True, 'cmd': 'log', 'event': 'done', 'file': os.path.abspath(out_path), 'format': fmt,
@@ -280,7 +357,7 @@ async def run_log(*, address, out_path, fmt='csv', duration=None, every=0.0, sna
                'connect_s': None if t_connected is None else round(t_connected - t_start, 2),
                'logging_s': None if t_connected is None else round(t_end - t_connected, 3),
                'stopped_by': stopped_by, 'gaps': gaps, 'stats': stats.public(), **({'meter': meter_info} if meter_info else {})}
-    if w.side_path:
+    if w and w.side_path:
         summary['display_file'] = os.path.abspath(w.side_path)
     if not n_written and stopped_by == 'link_lost':
         raise Open289Error('LINK_LOST', 'no readings were logged: the link was lost and did not come back',

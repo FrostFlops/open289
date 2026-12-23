@@ -46,6 +46,9 @@ Durations are `30s`, `5m`, `1.5h`, `2d` or `forever`. Every command first waits 
   the meter screen shows, then close it on the meter or with `press` (usually `F4`; on the MIN MAX result page
   `MINMAX` also closes it). F4 Close (or MINMAX) on a MIN MAX or recording result page discards the unsaved result:
   ask the user whether to save it first (F2 Save, only when asked).
+- The meter itself recording (`RECORD` in the `modes` of `read`): `read`, `live`, `log` and `raw QM` work; `info` returns
+  `saved: null`, `recording: true`; `memory` fails with `METER_BUSY`. Do NOT press F4: it stops the recording, and a
+  second F4 discards it. To stop and save it when the user asks: F4, F2, F2, F4, one key per call (`docs/UI.md`, recipes).
 - Lead alert: on the A position with no lead in the mA or A jack (or leads in both), and on uA with a lead in the A
   jack, the meter shows "Leads connected incorrectly.", blanks the soft keys and ignores keys, but over the protocol
   nothing shows: readings look normal (near-zero current, state `NORMAL`). In a current function (`A_`, `MA_`, `UA_`) a
@@ -83,7 +86,7 @@ Notes:
   wait for the previous one for longer than its `max_wall` returns `BUSY`.
 - A background log (`log_start`) holds the adapter: every other meter tool returns `BUSY` until `log_stop`. The job lives in
   the open289 state folder, keeps running if the client disconnects, and another client's server can see and stop it.
-  `log_start` defaults: `duration` 10m, `every` 0 (every packet), `reconnect_for` 5m. One log at a time. `log_stop`
+  `log_start` defaults: `duration` 10m, `every` 0 (every packet), `reconnect_for` 5m, `wait_for` 0. One log at a time. `log_stop`
   without `job` also stops a log or `live` started elsewhere; `already_ended: true` = it had finished before.
 - No MCP tool, use the CLI: `scan` (find adapters, other addresses), `stop` (`log_stop` uses it), `read --every`
   (periodic snapshots; use `log --snapshot-every`), `raw --unsafe`.
@@ -102,7 +105,8 @@ Notes:
   - add `--snapshot-every 10s` when the modes or MIN/MAX/AVG matter (full display snapshots go to
     `<file>.display.jsonl` beside a CSV, or into the JSONL log itself);
   - `--every 0` (default) keeps every packet; `--status-every 30s` prints a progress line on stdout;
-    `--reconnect-for 10m` keeps retrying longer after a lost link (default 5m; `0` = end the log at the first loss); `--duration forever`
+    `--reconnect-for 10m` keeps retrying longer after a lost link (default 5m; `0` = end the log at the first loss); `--wait-for 10m` also keeps trying
+    the first connection (default `0` = one attempt); `--duration forever`
     (default) runs until `open289 stop`.
   Run long logs in the background (Bash `run_in_background`, or MCP `log_start`) and follow the status lines; end with
   `open289 stop` (or `log_stop`). Tell the user the file path (`file` in the first `started` line and the summary).
@@ -217,7 +221,7 @@ until power-cycled. Pass-through costs about 1.3 s per command.
 | `INVALID_ARG` (2) | bad option or value | fix the command (`error.hint` has the format) |
 | `NOT_FOUND` (3) | no IR3000 FC advertising | ask the user to press the adapter button until the LED flashes green, close Fluke Connect on phones, move closer; `open289 scan` lists adapters |
 | `BUSY` (4) | another open289 process or a running log/live holds the adapter (Fluke Connect on a phone shows up as NOT_FOUND) | wait, or `open289 stop`; close Fluke Connect; do not kill processes |
-| `METER_BUSY` (5) | a result page, saved-item viewer or save page open on the meter (plain menus and Setup do not block) | ask the user what the screen shows, then close it (usually F4; on a result page this discards an unsaved result, so ask about saving first) |
+| `METER_BUSY` (5) | a result page, saved-item viewer or save page open on the meter (plain menus and Setup do not block), or the meter is recording | run `read` first: `RECORD` in `modes` = do not press F4. Otherwise ask the user what the screen shows, then close it (usually F4; on a result page this discards an unsaved result, so ask about saving first) |
 | `DETACHED` (5) | adapter not attached to a powered meter | ask the user: meter on, adapter clipped on |
 | `NO_DATA` (5) | the meter has no data for that request (e.g. empty memory item) | not an error in the setup; report it |
 | `TIMEOUT`, `BLE_ERROR`, `LINK_LOST`, `PROTOCOL_ERROR`, `WRITE_FAILED`, `METER_ERROR` (6) | link or protocol problem | retry once; then wake the adapter again (button), move closer, run `selftest`; a `log` retries for `--reconnect-for` (default 5m) after a lost link, then ends with `stopped_by: "link_lost"`; resume a recording with `--start` |
